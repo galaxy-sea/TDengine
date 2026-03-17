@@ -9940,6 +9940,22 @@ static bool aggNodeHasTag(SAggLogicNode* pAgg) {
   return false;
 }
 
+static bool vstableAggGroupKeysNeedOutput(SAggLogicNode* pAgg) {
+  if (NULL == pAgg->pGroupKeys) {
+    return false;
+  }
+
+  SNode* pGroupKey = NULL;
+  FOREACH(pGroupKey, pAgg->pGroupKeys) {
+    SNode* pGroupExpr = nodesListGetNode(((SGroupingSetNode*)pGroupKey)->pParameterList, 0);
+    if (partTagsNeedOutput(pGroupExpr, pAgg->node.pTargets)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 static bool vstableAggShouldBeOptimized(SLogicNode* pNode, void* pCtx) {
   if (QUERY_NODE_LOGIC_PLAN_AGG != nodeType(pNode)) {
     return false;
@@ -9951,9 +9967,15 @@ static bool vstableAggShouldBeOptimized(SLogicNode* pNode, void* pCtx) {
 
   SAggLogicNode* pAgg = (SAggLogicNode*)pNode;
 
-  if (pAgg->pGroupKeys) {
-    return false;
+  if (NULL != pAgg->pGroupKeys) {
+    if (keysHasCol(pAgg->pGroupKeys)) {
+      return false;
+    }
+    if (vstableAggGroupKeysNeedOutput(pAgg)) {
+      return false;
+    }
   }
+
   if (LIST_LENGTH(pAgg->node.pChildren) == 1) {
     if (nodeType(nodesListGetNode(pAgg->node.pChildren, 0)) == QUERY_NODE_LOGIC_PLAN_DYN_QUERY_CTRL) {
       if (((SDynQueryCtrlLogicNode*)nodesListGetNode(pAgg->node.pChildren, 0))->qType != DYN_QTYPE_VTB_SCAN) {
@@ -10450,6 +10472,16 @@ static int32_t vstableAggOptimize(SOptimizeContext* pCxt, SLogicSubplan* pLogicS
 
   OPTIMIZE_FLAG_SET_MASK(pAgg->node.optimizedFlag, OPTIMIZE_FLAG_VTB_AGG);
 
+  if (pAgg->pGroupKeys) {
+    PLAN_ERR_JRET(nodesMakeNode(QUERY_NODE_LOGIC_PLAN_PARTITION, (SNode**)&pPartNode));
+    pPartNode->node.pChildren = pAgg->node.pChildren;
+    ((SLogicNode*)(nodesListGetNode(pAgg->node.pChildren, 0)))->pParent = (SLogicNode*)pPartNode;
+    pAgg->node.pChildren = NULL;
+    PLAN_ERR_JRET(appendNewChild((SLogicNode*)pAgg, (SLogicNode*)pPartNode));
+    pPartNode->pPartitionKeys = pAgg->pGroupKeys;
+    pAgg->pGroupKeys = NULL;
+    pAgg->isGroupTb = false;
+  }
   if (nodeType(nodesListGetNode(pAgg->node.pChildren, 0)) == QUERY_NODE_LOGIC_PLAN_PARTITION) {
     PLAN_ERR_JRET(vstableAggOptimizeWithPartition(pCxt, pLogicSubplan, pAgg));
   } else if (nodeType(nodesListGetNode(pAgg->node.pChildren, 0)) == QUERY_NODE_LOGIC_PLAN_DYN_QUERY_CTRL) {
